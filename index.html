@@ -7,8 +7,15 @@
 <style>
   * { box-sizing: border-box; }
   body { margin: 0; font-family: system-ui, sans-serif; background: #f2f2f2; padding-bottom: 90px; }
+  #login { display: flex; align-items: center; justify-content: center; min-height: 100vh; padding: 16px; }
+  #lform { background: white; padding: 20px; border-radius: 14px; width: 100%; max-width: 360px; box-shadow: 0 1px 4px rgba(0,0,0,.2); }
+  #lform input, #lform button { width: 100%; padding: 12px; font-size: 16px; margin-top: 10px; border-radius: 8px; border: 1px solid #ccc; }
+  #lform button { background: #2b4a6f; color: white; border: none; }
+  #lfehler { color: #c0392b; min-height: 1.2em; margin: 10px 0 0; }
   header { position: sticky; top: 0; background: #2b4a6f; padding: 12px; z-index: 5; }
-  #suche { width: 100%; padding: 12px; font-size: 16px; border: none; border-radius: 8px; }
+  .zeile { display: flex; gap: 8px; }
+  #suche { flex: 1; min-width: 0; padding: 12px; font-size: 16px; border: none; border-radius: 8px; }
+  #logout { padding: 0 12px; border: none; border-radius: 8px; background: #dce6f2; color: #2b4a6f; font-size: 14px; }
   #orte { display: flex; gap: 8px; overflow-x: auto; padding-top: 10px; }
   #orte button { flex-shrink: 0; padding: 8px 14px; border: none; border-radius: 16px; background: #dce6f2; color: #2b4a6f; font-size: 14px; }
   #orte button.aktiv { background: #e07b00; color: white; }
@@ -27,46 +34,136 @@
   dialog input, dialog button { width: 100%; padding: 12px; font-size: 16px; margin-top: 8px; border-radius: 8px; border: 1px solid #ccc; }
   dialog button.ok { background: #2b4a6f; color: white; border: none; }
   dialog button.loeschen { background: #c0392b; color: white; border: none; display: none; }
+  dialog button:disabled { opacity: .5; }
   #vorschau { width: 100%; max-height: 200px; object-fit: cover; border-radius: 8px; margin-top: 8px; display: none; }
+  #ocrstatus { font-size: 13px; color: #666; min-height: 1.2em; margin-top: 6px; }
   #gross { position: fixed; inset: 0; background: rgba(0,0,0,.92); display: none; align-items: center; justify-content: center; z-index: 50; }
   #gross img { max-width: 100%; max-height: 100%; object-fit: contain; }
+  #meldung { position: fixed; left: 12px; right: 12px; bottom: 100px; background: #333; color: white; padding: 12px; border-radius: 10px; display: none; z-index: 60; }
 </style>
+<script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2"></script>
+<script src="https://cdn.jsdelivr.net/npm/tesseract.js@5/dist/tesseract.min.js"></script>
 </head>
 <body>
-<header>
-  <input id="suche" type="search" placeholder="Suchen: Artikel oder Lagerort">
-  <div id="orte"></div>
-</header>
-<div id="liste"></div>
-<button id="neu">+</button>
+
+<div id="login">
+  <form id="lform">
+    <h2>Werkstatt-Inventar</h2>
+    <input id="lname" placeholder="Benutzername" autocomplete="username" autocapitalize="none" autocorrect="off">
+    <input id="lpass" type="password" placeholder="Passwort" autocomplete="current-password">
+    <button type="submit" id="anmelden">Anmelden</button>
+    <p id="lfehler"></p>
+  </form>
+</div>
+
+<div id="app" style="display:none">
+  <header>
+    <div class="zeile">
+      <input id="suche" type="search" placeholder="Suchen: Artikel oder Lagerort">
+      <button id="logout">Abmelden</button>
+    </div>
+    <div id="orte"></div>
+  </header>
+  <div id="liste"></div>
+  <button id="neu">+</button>
+</div>
 
 <div id="gross"><img alt="Foto groß"></div>
+<div id="meldung"></div>
 
 <dialog id="dlg">
   <h3 id="titel">Neuer Artikel</h3>
+  <input id="ffoto" type="file" accept="image/*" capture="environment">
+  <img id="vorschau" alt="Vorschau">
+  <div id="ocrstatus"></div>
   <input id="fname" list="namenliste" placeholder="Artikelname, z. B. Senkkopfschrauben 4x40" autocomplete="off">
   <datalist id="namenliste"></datalist>
   <input id="fmenge" type="number" placeholder="Menge" inputmode="numeric">
   <input id="fort" list="ortliste" placeholder="Lagerort wählen oder neu eintippen" autocomplete="off">
   <datalist id="ortliste"></datalist>
-  <input id="ffoto" type="file" accept="image/*" capture="environment">
-  <img id="vorschau" alt="Vorschau">
   <button class="ok" id="speichern">Speichern</button>
   <button class="loeschen" id="loeschen">Artikel löschen</button>
   <button id="abbrechen">Abbrechen</button>
 </dialog>
 
 <script>
-let daten = JSON.parse(localStorage.getItem('inventar') || '[]');
-let bearbeiteId = null;
-let fotoDaten = '';
-let ortFilter = '';
+// ===== Einstellungen =====
+const SUPABASE_URL = 'https://eupwtytvhuahksyuohzj.supabase.co';
+const SUPABASE_KEY = 'sb_publishable_ZSUrO53U7SIgfXbpHFUuzg_BB-in9tw';
+const DOMAIN = '@werkstatt.lokal';
 
-const speichere = () => localStorage.setItem('inventar', JSON.stringify(daten));
+const sb = supabase.createClient(SUPABASE_URL, SUPABASE_KEY);
 const $ = id => document.getElementById(id);
 
+let daten = [];
+let urlCache = {};
+let bearbeiteter = null;
+let fotoBlob = null;
+let ortFilter = '';
+
+function meldung(text) {
+  const m = $('meldung');
+  m.textContent = text;
+  m.style.display = 'block';
+  setTimeout(() => { m.style.display = 'none'; }, 4000);
+}
+
+// ===== Login =====
+function zeigeLogin() {
+  $('app').style.display = 'none';
+  $('login').style.display = 'flex';
+}
+
+async function zeigeApp() {
+  $('login').style.display = 'none';
+  $('app').style.display = 'block';
+  await laden();
+}
+
+$('lform').onsubmit = async e => {
+  e.preventDefault();
+  const name = $('lname').value.trim().toLowerCase();
+  const pass = $('lpass').value;
+  $('lfehler').textContent = '';
+  if (!name || !pass) return;
+  $('anmelden').disabled = true;
+  const { error } = await sb.auth.signInWithPassword({ email: name + DOMAIN, password: pass });
+  $('anmelden').disabled = false;
+  if (error) { $('lfehler').textContent = 'Benutzername oder Passwort falsch.'; return; }
+  $('lpass').value = '';
+  zeigeApp();
+};
+
+$('logout').onclick = async () => {
+  await sb.auth.signOut();
+  daten = []; urlCache = {};
+  zeigeLogin();
+};
+
+// ===== Daten laden =====
+async function laden() {
+  const { data, error } = await sb.from('artikel').select('*').order('name');
+  if (error) { meldung('Laden fehlgeschlagen: ' + error.message); return; }
+  daten = data;
+  await ladeFotoUrls();
+  zeige();
+}
+
+async function ladeFotoUrls() {
+  const pfade = daten.map(a => a.foto_pfad).filter(p => p && !urlCache[p]);
+  if (!pfade.length) return;
+  const { data } = await sb.storage.from('fotos').createSignedUrls(pfade, 3600);
+  (data || []).forEach(d => { if (d.signedUrl) urlCache[d.path] = d.signedUrl; });
+}
+
+document.addEventListener('visibilitychange', () => {
+  if (!document.hidden && $('app').style.display === 'block') laden();
+});
+
+// ===== Anzeige =====
 function alleOrte() {
-  return [...new Set(daten.map(a => a.ort).filter(o => o))].sort((x, y) => x.localeCompare(y, 'de', { numeric: true }));
+  return [...new Set(daten.map(a => a.ort).filter(o => o))]
+    .sort((x, y) => x.localeCompare(y, 'de', { numeric: true }));
 }
 
 function zeigeOrte() {
@@ -90,11 +187,13 @@ function zeigeOrte() {
 }
 
 function fuelleVorschlaege() {
-  $('ortliste').innerHTML = alleOrte().map(o => '<option></option>').join('');
-  [...$('ortliste').options].forEach((opt, i) => opt.value = alleOrte()[i]);
-  const namen = [...new Set(daten.map(a => a.name))];
-  $('namenliste').innerHTML = namen.map(n => '<option></option>').join('');
-  [...$('namenliste').options].forEach((opt, i) => opt.value = namen[i]);
+  const fuelle = (listeId, werte) => {
+    const l = $(listeId);
+    l.innerHTML = '';
+    werte.forEach(w => { const o = document.createElement('option'); o.value = w; l.appendChild(o); });
+  };
+  fuelle('ortliste', alleOrte());
+  fuelle('namenliste', [...new Set(daten.map(a => a.name))]);
 }
 
 function zeige() {
@@ -108,33 +207,43 @@ function zeige() {
     .forEach(a => {
       const d = document.createElement('div');
       d.className = 'karte';
-      d.innerHTML = `
-        ${a.foto ? '<img data-aktion="foto">' : '<div class="platzhalter"></div>'}
-        <div class="info">
-          <div class="name"></div>
-          <button class="ort" data-aktion="ort"></button>
-          <button class="klein" data-aktion="edit">Bearbeiten</button>
-        </div>
-        <div class="menge">
-          <button data-aktion="minus">−</button>
-          <span>${a.menge}</span>
-          <button data-aktion="plus">+</button>
-        </div>`;
-      if (a.foto) d.querySelector('img').src = a.foto;
+      const fotoUrl = a.foto_pfad ? urlCache[a.foto_pfad] : '';
+      d.innerHTML =
+        (fotoUrl ? '<img data-aktion="foto">' : '<div class="platzhalter"></div>') +
+        '<div class="info">' +
+          '<div class="name"></div>' +
+          '<button class="ort" data-aktion="ort"></button>' +
+          '<button class="klein" data-aktion="edit">Bearbeiten</button>' +
+        '</div>' +
+        '<div class="menge">' +
+          '<button data-aktion="minus">−</button>' +
+          '<span></span>' +
+          '<button data-aktion="plus">+</button>' +
+        '</div>';
+      if (fotoUrl) d.querySelector('img').src = fotoUrl;
       d.querySelector('.name').textContent = a.name;
       d.querySelector('.ort').textContent = a.ort || 'Kein Lagerort';
+      d.querySelector('.menge span').textContent = a.menge;
       d.addEventListener('click', e => {
         const akt = e.target.dataset.aktion;
-        if (akt === 'plus') a.menge++;
-        else if (akt === 'minus') a.menge = Math.max(0, a.menge - 1);
-        else if (akt === 'edit') return oeffne(a);
-        else if (akt === 'foto') return zeigeGross(a.foto);
-        else if (akt === 'ort') { if (a.ort) { ortFilter = a.ort; zeige(); } return; }
-        else return;
-        speichere(); zeige();
+        if (akt === 'plus') aendereMenge(a, 1);
+        else if (akt === 'minus') aendereMenge(a, -1);
+        else if (akt === 'edit') oeffne(a);
+        else if (akt === 'foto') zeigeGross(fotoUrl);
+        else if (akt === 'ort' && a.ort) { ortFilter = a.ort; zeige(); }
       });
       liste.appendChild(d);
     });
+}
+
+async function aendereMenge(a, delta) {
+  const neu = Math.max(0, a.menge + delta);
+  if (neu === a.menge) return;
+  const alt = a.menge;
+  a.menge = neu;
+  zeige();
+  const { error } = await sb.from('artikel').update({ menge: neu }).eq('id', a.id);
+  if (error) { a.menge = alt; zeige(); meldung('Speichern fehlgeschlagen: ' + error.message); }
 }
 
 function zeigeGross(src) {
@@ -143,22 +252,38 @@ function zeigeGross(src) {
 }
 $('gross').onclick = () => { $('gross').style.display = 'none'; };
 
+// ===== Dialog =====
 function oeffne(a) {
-  bearbeiteId = a ? a.id : null;
-  fotoDaten = a ? a.foto || '' : '';
+  bearbeiteter = a || null;
+  fotoBlob = null;
   fuelleVorschlaege();
   $('titel').textContent = a ? 'Artikel bearbeiten' : 'Neuer Artikel';
   $('fname').value = a ? a.name : '';
   $('fmenge').value = a ? a.menge : '';
   $('fort').value = a ? a.ort : (ortFilter || '');
   $('ffoto').value = '';
+  $('ocrstatus').textContent = '';
   $('loeschen').style.display = a ? 'block' : 'none';
+  $('speichern').disabled = false;
   const v = $('vorschau');
-  v.src = fotoDaten; v.style.display = fotoDaten ? 'block' : 'none';
+  const url = a && a.foto_pfad ? urlCache[a.foto_pfad] : '';
+  v.src = url || '';
+  v.style.display = url ? 'block' : 'none';
   $('dlg').showModal();
 }
 
-// Foto verkleinern, damit der Speicher nicht überläuft
+$('neu').onclick = () => oeffne(null);
+$('abbrechen').onclick = () => $('dlg').close();
+$('suche').oninput = zeige;
+
+// ===== Foto + Texterkennung =====
+function bereinige(text) {
+  const zeilen = text.split('\n')
+    .map(z => z.replace(/[^\p{L}\p{N}\s.,×x\-\/]/gu, ' ').replace(/\s+/g, ' ').trim())
+    .filter(z => z.length >= 3);
+  return zeilen.slice(0, 3).join(' ').slice(0, 80);
+}
+
 $('ffoto').addEventListener('change', e => {
   const datei = e.target.files[0];
   if (!datei) return;
@@ -168,43 +293,76 @@ $('ffoto').addEventListener('change', e => {
     const s = Math.min(1, 900 / Math.max(bild.width, bild.height));
     c.width = bild.width * s; c.height = bild.height * s;
     c.getContext('2d').drawImage(bild, 0, 0, c.width, c.height);
-    fotoDaten = c.toDataURL('image/jpeg', 0.75);
-    const v = $('vorschau');
-    v.src = fotoDaten; v.style.display = 'block';
+    c.toBlob(async blob => {
+      fotoBlob = blob;
+      const v = $('vorschau');
+      v.src = URL.createObjectURL(blob);
+      v.style.display = 'block';
+      if ($('fname').value.trim()) return;
+      $('ocrstatus').textContent = 'Text wird erkannt … (beim ersten Mal etwas länger)';
+      try {
+        const res = await Tesseract.recognize(blob, 'deu+eng');
+        const text = bereinige(res.data.text || '');
+        if (text && !$('fname').value.trim()) {
+          $('fname').value = text;
+          $('ocrstatus').textContent = 'Erkannter Text eingetragen, bitte prüfen und korrigieren.';
+        } else {
+          $('ocrstatus').textContent = 'Kein Text erkannt, bitte Namen selbst eintippen.';
+        }
+      } catch (err) {
+        $('ocrstatus').textContent = 'Texterkennung nicht möglich, bitte Namen selbst eintippen.';
+      }
+    }, 'image/jpeg', 0.75);
   };
   bild.src = URL.createObjectURL(datei);
 });
 
-$('neu').onclick = () => oeffne(null);
-$('abbrechen').onclick = () => $('dlg').close();
-$('suche').oninput = zeige;
-
-$('loeschen').onclick = () => {
-  if (!bearbeiteId) return;
-  if (confirm('Diesen Artikel wirklich löschen?')) {
-    daten = daten.filter(a => a.id !== bearbeiteId);
-    speichere(); zeige();
+// ===== Speichern und Löschen =====
+$('speichern').onclick = async () => {
+  const name = $('fname').value.trim();
+  if (!name) return;
+  $('speichern').disabled = true;
+  try {
+    const altPfad = bearbeiteter ? bearbeiteter.foto_pfad : null;
+    let pfad = altPfad;
+    if (fotoBlob) {
+      pfad = Date.now() + '-' + Math.random().toString(36).slice(2, 8) + '.jpg';
+      const up = await sb.storage.from('fotos').upload(pfad, fotoBlob, { contentType: 'image/jpeg' });
+      if (up.error) throw up.error;
+    }
+    const werte = {
+      name,
+      menge: parseInt($('fmenge').value) || 0,
+      ort: $('fort').value.trim(),
+      foto_pfad: pfad
+    };
+    const res = bearbeiteter
+      ? await sb.from('artikel').update(werte).eq('id', bearbeiteter.id)
+      : await sb.from('artikel').insert(werte);
+    if (res.error) throw res.error;
+    if (fotoBlob && altPfad) await sb.storage.from('fotos').remove([altPfad]);
     $('dlg').close();
+    await laden();
+  } catch (err) {
+    meldung('Speichern fehlgeschlagen: ' + err.message);
+    $('speichern').disabled = false;
   }
 };
 
-$('speichern').onclick = () => {
-  const name = $('fname').value.trim();
-  if (!name) return;
-  const eintrag = {
-    id: bearbeiteId || Date.now(),
-    name,
-    menge: parseInt($('fmenge').value) || 0,
-    ort: $('fort').value.trim(),
-    foto: fotoDaten
-  };
-  if (bearbeiteId) daten = daten.map(a => a.id === bearbeiteId ? eintrag : a);
-  else daten.push(eintrag);
-  speichere(); zeige();
+$('loeschen').onclick = async () => {
+  if (!bearbeiteter) return;
+  if (!confirm('Diesen Artikel wirklich löschen?')) return;
+  const { error } = await sb.from('artikel').delete().eq('id', bearbeiteter.id);
+  if (error) { meldung('Löschen fehlgeschlagen: ' + error.message); return; }
+  if (bearbeiteter.foto_pfad) await sb.storage.from('fotos').remove([bearbeiteter.foto_pfad]);
   $('dlg').close();
+  await laden();
 };
 
-zeige();
+// ===== Start =====
+sb.auth.getSession().then(({ data }) => {
+  if (data.session) zeigeApp(); else zeigeLogin();
+});
 </script>
 </body>
 </html>
