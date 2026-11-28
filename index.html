@@ -1,0 +1,139 @@
+<!DOCTYPE html>
+<html lang="de">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Werkstatt-Inventar</title>
+<style>
+  * { box-sizing: border-box; }
+  body { margin: 0; font-family: system-ui, sans-serif; background: #f2f2f2; padding-bottom: 90px; }
+  header { position: sticky; top: 0; background: #2b4a6f; padding: 12px; z-index: 5; }
+  #suche { width: 100%; padding: 12px; font-size: 16px; border: none; border-radius: 8px; }
+  .karte { display: flex; align-items: center; gap: 10px; background: white; margin: 10px; padding: 10px; border-radius: 12px; box-shadow: 0 1px 3px rgba(0,0,0,.15); }
+  .karte img, .platzhalter { width: 64px; height: 64px; object-fit: cover; border-radius: 8px; background: #ddd; flex-shrink: 0; }
+  .info { flex: 1; min-width: 0; }
+  .name { font-weight: 600; }
+  .ort { font-size: 13px; color: #666; }
+  .menge { display: flex; align-items: center; gap: 8px; }
+  .menge span { font-size: 22px; min-width: 36px; text-align: center; font-weight: 700; }
+  .menge button { width: 40px; height: 40px; font-size: 22px; border: none; border-radius: 50%; background: #2b4a6f; color: white; }
+  .klein { font-size: 12px; background: none; border: none; color: #2b4a6f; padding: 4px 0 0; }
+  #neu { position: fixed; right: 20px; bottom: 20px; width: 64px; height: 64px; border-radius: 50%; border: none; background: #e07b00; color: white; font-size: 34px; box-shadow: 0 3px 8px rgba(0,0,0,.3); }
+  dialog { border: none; border-radius: 14px; width: 92%; max-width: 420px; padding: 16px; }
+  dialog input, dialog button { width: 100%; padding: 12px; font-size: 16px; margin-top: 8px; border-radius: 8px; border: 1px solid #ccc; }
+  dialog button.ok { background: #2b4a6f; color: white; border: none; }
+  #vorschau { width: 100%; max-height: 200px; object-fit: cover; border-radius: 8px; margin-top: 8px; display: none; }
+</style>
+</head>
+<body>
+<header><input id="suche" type="search" placeholder="Suchen: Artikel oder Lagerort"></header>
+<div id="liste"></div>
+<button id="neu">+</button>
+
+<dialog id="dlg">
+  <h3 id="titel">Neuer Artikel</h3>
+  <input id="fname" placeholder="Artikelname, z. B. Senkkopfschrauben 4x40">
+  <input id="fmenge" type="number" placeholder="Menge" inputmode="numeric">
+  <input id="fort" placeholder="Lagerort, z. B. Schrank 2, Schublade 3">
+  <input id="ffoto" type="file" accept="image/*" capture="environment">
+  <img id="vorschau" alt="Vorschau">
+  <button class="ok" id="speichern">Speichern</button>
+  <button id="abbrechen">Abbrechen</button>
+</dialog>
+
+<script>
+let daten = JSON.parse(localStorage.getItem('inventar') || '[]');
+let bearbeiteId = null;
+let fotoDaten = '';
+
+const speichere = () => localStorage.setItem('inventar', JSON.stringify(daten));
+
+function zeige() {
+  const q = document.getElementById('suche').value.toLowerCase();
+  const liste = document.getElementById('liste');
+  liste.innerHTML = '';
+  daten
+    .filter(a => (a.name + ' ' + a.ort).toLowerCase().includes(q))
+    .forEach(a => {
+      const d = document.createElement('div');
+      d.className = 'karte';
+      d.innerHTML = `
+        ${a.foto ? `<img src="${a.foto}">` : '<div class="platzhalter"></div>'}
+        <div class="info">
+          <div class="name"></div>
+          <div class="ort"></div>
+          <button class="klein" data-aktion="edit">Bearbeiten</button>
+        </div>
+        <div class="menge">
+          <button data-aktion="minus">−</button>
+          <span>${a.menge}</span>
+          <button data-aktion="plus">+</button>
+        </div>`;
+      d.querySelector('.name').textContent = a.name;
+      d.querySelector('.ort').textContent = a.ort;
+      d.addEventListener('click', e => {
+        const akt = e.target.dataset.aktion;
+        if (akt === 'plus') a.menge++;
+        else if (akt === 'minus') a.menge = Math.max(0, a.menge - 1);
+        else if (akt === 'edit') return oeffne(a);
+        else return;
+        speichere(); zeige();
+      });
+      liste.appendChild(d);
+    });
+}
+
+function oeffne(a) {
+  bearbeiteId = a ? a.id : null;
+  fotoDaten = a ? a.foto || '' : '';
+  document.getElementById('titel').textContent = a ? 'Artikel bearbeiten' : 'Neuer Artikel';
+  document.getElementById('fname').value = a ? a.name : '';
+  document.getElementById('fmenge').value = a ? a.menge : '';
+  document.getElementById('fort').value = a ? a.ort : '';
+  document.getElementById('ffoto').value = '';
+  const v = document.getElementById('vorschau');
+  v.src = fotoDaten; v.style.display = fotoDaten ? 'block' : 'none';
+  document.getElementById('dlg').showModal();
+}
+
+// Foto verkleinern, damit der Speicher nicht überläuft
+document.getElementById('ffoto').addEventListener('change', e => {
+  const datei = e.target.files[0];
+  if (!datei) return;
+  const bild = new Image();
+  bild.onload = () => {
+    const c = document.createElement('canvas');
+    const s = 300 / Math.max(bild.width, bild.height);
+    c.width = bild.width * s; c.height = bild.height * s;
+    c.getContext('2d').drawImage(bild, 0, 0, c.width, c.height);
+    fotoDaten = c.toDataURL('image/jpeg', 0.7);
+    const v = document.getElementById('vorschau');
+    v.src = fotoDaten; v.style.display = 'block';
+  };
+  bild.src = URL.createObjectURL(datei);
+});
+
+document.getElementById('neu').onclick = () => oeffne(null);
+document.getElementById('abbrechen').onclick = () => document.getElementById('dlg').close();
+document.getElementById('suche').oninput = zeige;
+
+document.getElementById('speichern').onclick = () => {
+  const name = document.getElementById('fname').value.trim();
+  if (!name) return;
+  const eintrag = {
+    id: bearbeiteId || Date.now(),
+    name,
+    menge: parseInt(document.getElementById('fmenge').value) || 0,
+    ort: document.getElementById('fort').value.trim(),
+    foto: fotoDaten
+  };
+  if (bearbeiteId) daten = daten.map(a => a.id === bearbeiteId ? eintrag : a);
+  else daten.push(eintrag);
+  speichere(); zeige();
+  document.getElementById('dlg').close();
+};
+
+zeige();
+</script>
+</body>
+</html>
