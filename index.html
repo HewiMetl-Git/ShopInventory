@@ -36,6 +36,10 @@
   dialog button.loeschen { background: #c0392b; color: white; border: none; display: none; }
   dialog button:disabled { opacity: .5; }
   #vorschau { width: 100%; max-height: 200px; object-fit: cover; border-radius: 8px; margin-top: 8px; display: none; }
+  #ortkopf { display: none; background: white; margin: 10px; padding: 10px; border-radius: 12px; box-shadow: 0 1px 3px rgba(0,0,0,.15); }
+  #ortkopf h3 { margin: 0 0 8px; }
+  #ortkopf img { width: 100%; max-height: 220px; object-fit: cover; border-radius: 8px; cursor: pointer; display: block; margin-bottom: 8px; }
+  #ortkopf button { padding: 10px 14px; border: none; border-radius: 8px; background: #dce6f2; color: #2b4a6f; font-size: 14px; }
   #gross { position: fixed; inset: 0; background: rgba(0,0,0,.92); display: none; align-items: center; justify-content: center; z-index: 50; }
   #gross img { max-width: 100%; max-height: 100%; object-fit: contain; }
   #meldung { position: fixed; left: 12px; right: 12px; bottom: 100px; background: #333; color: white; padding: 12px; border-radius: 10px; display: none; z-index: 60; }
@@ -62,6 +66,12 @@
     </div>
     <div id="orte"></div>
   </header>
+  <div id="ortkopf">
+    <h3 id="ortname"></h3>
+    <img id="ortbild" alt="Übersichtsbild des Lagerorts">
+    <button id="ortfotobtn">Übersichtsfoto aufnehmen</button>
+    <input id="ortfoto" type="file" accept="image/*" capture="environment" style="display:none">
+  </div>
   <div id="liste"></div>
   <button id="neu">+</button>
 </div>
@@ -97,6 +107,7 @@ let urlCache = {};
 let bearbeiteter = null;
 let fotoBlob = null;
 let ortFilter = '';
+let ortFotos = {};
 
 function meldung(text) {
   const m = $('meldung');
@@ -142,12 +153,15 @@ async function laden() {
   const { data, error } = await sb.from('artikel').select('*').order('name');
   if (error) { meldung('Laden fehlgeschlagen: ' + error.message); return; }
   daten = data;
+  const orteRes = await sb.from('orte').select('*');
+  ortFotos = {};
+  (orteRes.data || []).forEach(o => { if (o.foto_pfad) ortFotos[o.name] = o.foto_pfad; });
   await ladeFotoUrls();
   zeige();
 }
 
 async function ladeFotoUrls() {
-  const pfade = daten.map(a => a.foto_pfad).filter(p => p && !urlCache[p]);
+  const pfade = [...daten.map(a => a.foto_pfad), ...Object.values(ortFotos)].filter(p => p && !urlCache[p]);
   if (!pfade.length) return;
   const { data } = await sb.storage.from('fotos').createSignedUrls(pfade, 3600);
   (data || []).forEach(d => { if (d.signedUrl) urlCache[d.path] = d.signedUrl; });
@@ -193,8 +207,54 @@ function fuelleVorschlaege() {
   fuelle('namenliste', [...new Set(daten.map(a => a.name))]);
 }
 
+function zeigeOrtKopf() {
+  const kopf = $('ortkopf');
+  if (!ortFilter) { kopf.style.display = 'none'; return; }
+  kopf.style.display = 'block';
+  $('ortname').textContent = ortFilter;
+  const pfad = ortFotos[ortFilter];
+  const url = pfad ? urlCache[pfad] : '';
+  const bild = $('ortbild');
+  bild.src = url || '';
+  bild.style.display = url ? 'block' : 'none';
+  $('ortfotobtn').textContent = url ? 'Übersichtsfoto ersetzen' : 'Übersichtsfoto aufnehmen';
+}
+
+$('ortbild').onclick = () => zeigeGross($('ortbild').src);
+$('ortfotobtn').onclick = () => $('ortfoto').click();
+
+$('ortfoto').addEventListener('change', e => {
+  const datei = e.target.files[0];
+  e.target.value = '';
+  if (!datei || !ortFilter) return;
+  const ort = ortFilter;
+  const bild = new Image();
+  bild.onload = () => {
+    const c = document.createElement('canvas');
+    const s = Math.min(1, 1200 / Math.max(bild.width, bild.height));
+    c.width = bild.width * s; c.height = bild.height * s;
+    c.getContext('2d').drawImage(bild, 0, 0, c.width, c.height);
+    c.toBlob(async blob => {
+      try {
+        const altPfad = ortFotos[ort];
+        const pfad = 'ort-' + Date.now() + '-' + Math.random().toString(36).slice(2, 8) + '.jpg';
+        const up = await sb.storage.from('fotos').upload(pfad, blob, { contentType: 'image/jpeg' });
+        if (up.error) throw up.error;
+        const res = await sb.from('orte').upsert({ name: ort, foto_pfad: pfad });
+        if (res.error) throw res.error;
+        if (altPfad) await sb.storage.from('fotos').remove([altPfad]);
+        await laden();
+      } catch (err) {
+        meldung('Übersichtsfoto fehlgeschlagen: ' + err.message);
+      }
+    }, 'image/jpeg', 0.8);
+  };
+  bild.src = URL.createObjectURL(datei);
+});
+
 function zeige() {
   zeigeOrte();
+  zeigeOrtKopf();
   const q = $('suche').value.toLowerCase();
   const liste = $('liste');
   liste.innerHTML = '';
