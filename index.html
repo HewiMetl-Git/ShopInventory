@@ -36,13 +36,11 @@
   dialog button.loeschen { background: #c0392b; color: white; border: none; display: none; }
   dialog button:disabled { opacity: .5; }
   #vorschau { width: 100%; max-height: 200px; object-fit: cover; border-radius: 8px; margin-top: 8px; display: none; }
-  #ocrstatus { font-size: 13px; color: #666; min-height: 1.2em; margin-top: 6px; }
   #gross { position: fixed; inset: 0; background: rgba(0,0,0,.92); display: none; align-items: center; justify-content: center; z-index: 50; }
   #gross img { max-width: 100%; max-height: 100%; object-fit: contain; }
   #meldung { position: fixed; left: 12px; right: 12px; bottom: 100px; background: #333; color: white; padding: 12px; border-radius: 10px; display: none; z-index: 60; }
 </style>
 <script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2"></script>
-<script src="https://cdn.jsdelivr.net/npm/tesseract.js@5/dist/tesseract.min.js"></script>
 </head>
 <body>
 
@@ -75,7 +73,6 @@
   <h3 id="titel">Neuer Artikel</h3>
   <input id="ffoto" type="file" accept="image/*" capture="environment">
   <img id="vorschau" alt="Vorschau">
-  <div id="ocrstatus"></div>
   <input id="fname" list="namenliste" placeholder="Artikelname, z. B. Senkkopfschrauben 4x40" autocomplete="off">
   <datalist id="namenliste"></datalist>
   <input id="fmenge" type="number" placeholder="Menge" inputmode="numeric">
@@ -262,7 +259,6 @@ function oeffne(a) {
   $('fmenge').value = a ? a.menge : '';
   $('fort').value = a ? a.ort : (ortFilter || '');
   $('ffoto').value = '';
-  $('ocrstatus').textContent = '';
   $('loeschen').style.display = a ? 'block' : 'none';
   $('speichern').disabled = false;
   const v = $('vorschau');
@@ -276,14 +272,7 @@ $('neu').onclick = () => oeffne(null);
 $('abbrechen').onclick = () => $('dlg').close();
 $('suche').oninput = zeige;
 
-// ===== Foto + Texterkennung =====
-function bereinige(text) {
-  const zeilen = text.split('\n')
-    .map(z => z.replace(/[^\p{L}\p{N}\s.,×x\-\/]/gu, ' ').replace(/\s+/g, ' ').trim())
-    .filter(z => z.length >= 3);
-  return zeilen.slice(0, 3).join(' ').slice(0, 80);
-}
-
+// ===== Foto =====
 $('ffoto').addEventListener('change', e => {
   const datei = e.target.files[0];
   if (!datei) return;
@@ -293,25 +282,11 @@ $('ffoto').addEventListener('change', e => {
     const s = Math.min(1, 900 / Math.max(bild.width, bild.height));
     c.width = bild.width * s; c.height = bild.height * s;
     c.getContext('2d').drawImage(bild, 0, 0, c.width, c.height);
-    c.toBlob(async blob => {
+    c.toBlob(blob => {
       fotoBlob = blob;
       const v = $('vorschau');
       v.src = URL.createObjectURL(blob);
       v.style.display = 'block';
-      if ($('fname').value.trim()) return;
-      $('ocrstatus').textContent = 'Text wird erkannt … (beim ersten Mal etwas länger)';
-      try {
-        const res = await Tesseract.recognize(blob, 'deu+eng');
-        const text = bereinige(res.data.text || '');
-        if (text && !$('fname').value.trim()) {
-          $('fname').value = text;
-          $('ocrstatus').textContent = 'Erkannter Text eingetragen, bitte prüfen und korrigieren.';
-        } else {
-          $('ocrstatus').textContent = 'Kein Text erkannt, bitte Namen selbst eintippen.';
-        }
-      } catch (err) {
-        $('ocrstatus').textContent = 'Texterkennung nicht möglich, bitte Namen selbst eintippen.';
-      }
     }, 'image/jpeg', 0.75);
   };
   bild.src = URL.createObjectURL(datei);
