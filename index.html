@@ -40,6 +40,14 @@
   #ortkopf h3 { margin: 0 0 8px; }
   #ortkopf img { width: 100%; max-height: 220px; object-fit: cover; border-radius: 8px; cursor: pointer; display: block; margin-bottom: 8px; }
   #ortkopf button { padding: 10px 14px; border: none; border-radius: 8px; background: #dce6f2; color: #2b4a6f; font-size: 14px; }
+  #zuschnitt { position: fixed; inset: 0; background: #111; display: none; flex-direction: column; z-index: 70; }
+  #zbuehne { flex: 1; position: relative; overflow: hidden; touch-action: none; }
+  #zbild { position: absolute; left: 0; top: 0; transform-origin: 0 0; max-width: none; user-select: none; -webkit-user-drag: none; }
+  #zrahmen { position: absolute; box-shadow: 0 0 0 9999px rgba(0,0,0,.6); border: 2px solid white; pointer-events: none; }
+  #zleiste { display: flex; gap: 10px; padding: 12px; background: #111; }
+  #zleiste button { flex: 1; padding: 14px; font-size: 16px; border: none; border-radius: 8px; background: #dce6f2; color: #2b4a6f; }
+  #zleiste button.ok { background: #e07b00; color: white; }
+  #zhinweis { color: #ccc; text-align: center; font-size: 13px; padding: 8px; background: #111; }
   #gross { position: fixed; inset: 0; background: rgba(0,0,0,.92); display: none; align-items: center; justify-content: center; z-index: 50; }
   #gross img { max-width: 100%; max-height: 100%; object-fit: contain; }
   #meldung { position: fixed; left: 12px; right: 12px; bottom: 100px; background: #333; color: white; padding: 12px; border-radius: 10px; display: none; z-index: 60; }
@@ -78,6 +86,16 @@
 
 <div id="gross"><img alt="Foto groß"></div>
 <div id="meldung"></div>
+
+<div id="zuschnitt">
+  <div id="zhinweis">Mit einem Finger verschieben, mit zwei Fingern vergrößern</div>
+  <div id="zbuehne"><img id="zbild" alt=""><div id="zrahmen"></div></div>
+  <div id="zleiste">
+    <button id="zabbruch">Abbrechen</button>
+    <button id="zohne">Ohne Zuschnitt</button>
+    <button class="ok" id="zok">Übernehmen</button>
+  </div>
+</div>
 
 <dialog id="dlg">
   <h3 id="titel">Neuer Artikel</h3>
@@ -223,18 +241,15 @@ function zeigeOrtKopf() {
 $('ortbild').onclick = () => zeigeGross($('ortbild').src);
 $('ortfotobtn').onclick = () => $('ortfoto').click();
 
-$('ortfoto').addEventListener('change', e => {
+$('ortfoto').addEventListener('change', async e => {
   const datei = e.target.files[0];
   e.target.value = '';
   if (!datei || !ortFilter) return;
   const ort = ortFilter;
-  const bild = new Image();
-  bild.onload = () => {
-    const c = document.createElement('canvas');
-    const s = Math.min(1, 1200 / Math.max(bild.width, bild.height));
-    c.width = bild.width * s; c.height = bild.height * s;
-    c.getContext('2d').drawImage(bild, 0, 0, c.width, c.height);
-    c.toBlob(async blob => {
+  const blob = await zeigeZuschnitt(datei, 4 / 3, 1200);
+  if (!blob) return;
+  {
+    {
       try {
         const altPfad = ortFotos[ort];
         const pfad = 'ort-' + Date.now() + '-' + Math.random().toString(36).slice(2, 8) + '.jpg';
@@ -247,9 +262,8 @@ $('ortfoto').addEventListener('change', e => {
       } catch (err) {
         meldung('Übersichtsfoto fehlgeschlagen: ' + err.message);
       }
-    }, 'image/jpeg', 0.8);
-  };
-  bild.src = URL.createObjectURL(datei);
+    }
+  }
 });
 
 function zeige() {
@@ -309,6 +323,114 @@ function zeigeGross(src) {
 }
 $('gross').onclick = () => { $('gross').style.display = 'none'; };
 
+// ===== Zuschneiden =====
+const Z = { img: null, seite: 1, rahmen: null, x: 0, y: 0, s: 1, minS: 1, maxS: 1, pointer: {}, start: null, fertig: null, maxPx: 900 };
+
+function zBegrenze() {
+  const r = Z.rahmen;
+  const bw = Z.img.naturalWidth * Z.s, bh = Z.img.naturalHeight * Z.s;
+  Z.x = Math.min(r.x, Math.max(r.x + r.w - bw, Z.x));
+  Z.y = Math.min(r.y, Math.max(r.y + r.h - bh, Z.y));
+}
+
+function zZeichne() {
+  zBegrenze();
+  $('zbild').style.transform = 'translate(' + Z.x + 'px,' + Z.y + 'px) scale(' + Z.s + ')';
+}
+
+function zeigeZuschnitt(datei, seite, maxPx) {
+  return new Promise(resolve => {
+    const bild = new Image();
+    bild.onload = () => {
+      Z.img = bild; Z.seite = seite; Z.maxPx = maxPx; Z.fertig = resolve;
+      $('zbild').src = bild.src;
+      $('zuschnitt').style.display = 'flex';
+      const b = $('zbuehne');
+      const bw = b.clientWidth, bh = b.clientHeight;
+      const rw = Math.min(bw - 24, (bh - 24) * seite);
+      const rh = rw / seite;
+      Z.rahmen = { x: (bw - rw) / 2, y: (bh - rh) / 2, w: rw, h: rh };
+      const rf = $('zrahmen');
+      rf.style.left = Z.rahmen.x + 'px'; rf.style.top = Z.rahmen.y + 'px';
+      rf.style.width = rw + 'px'; rf.style.height = rh + 'px';
+      Z.minS = Math.max(rw / bild.naturalWidth, rh / bild.naturalHeight);
+      Z.maxS = Z.minS * 6;
+      Z.s = Z.minS;
+      Z.x = Z.rahmen.x + (rw - bild.naturalWidth * Z.s) / 2;
+      Z.y = Z.rahmen.y + (rh - bild.naturalHeight * Z.s) / 2;
+      zZeichne();
+    };
+    bild.src = URL.createObjectURL(datei);
+  });
+}
+
+function zSchliesse(ergebnis) {
+  $('zuschnitt').style.display = 'none';
+  const f = Z.fertig; Z.fertig = null;
+  if (f) f(ergebnis);
+}
+
+function zErzeuge(zuschneiden) {
+  const c = document.createElement('canvas');
+  const img = Z.img;
+  let sx = 0, sy = 0, sw = img.naturalWidth, sh = img.naturalHeight;
+  if (zuschneiden) {
+    sx = (Z.rahmen.x - Z.x) / Z.s; sy = (Z.rahmen.y - Z.y) / Z.s;
+    sw = Z.rahmen.w / Z.s; sh = Z.rahmen.h / Z.s;
+  }
+  const faktor = Math.min(1, Z.maxPx / Math.max(sw, sh));
+  c.width = Math.round(sw * faktor); c.height = Math.round(sh * faktor);
+  c.getContext('2d').drawImage(img, sx, sy, sw, sh, 0, 0, c.width, c.height);
+  return new Promise(res => c.toBlob(res, 'image/jpeg', 0.8));
+}
+
+$('zok').onclick = async () => zSchliesse(await zErzeuge(true));
+$('zohne').onclick = async () => zSchliesse(await zErzeuge(false));
+$('zabbruch').onclick = () => zSchliesse(null);
+
+const buehne = $('zbuehne');
+buehne.addEventListener('pointerdown', e => {
+  buehne.setPointerCapture(e.pointerId);
+  Z.pointer[e.pointerId] = { x: e.clientX, y: e.clientY };
+  Z.start = null;
+});
+buehne.addEventListener('pointermove', e => {
+  const p = Z.pointer[e.pointerId];
+  if (!p) return;
+  const ids = Object.keys(Z.pointer);
+  if (ids.length === 1) {
+    Z.x += e.clientX - p.x; Z.y += e.clientY - p.y;
+    p.x = e.clientX; p.y = e.clientY;
+    zZeichne();
+  } else if (ids.length === 2) {
+    p.x = e.clientX; p.y = e.clientY;
+    const a = Z.pointer[ids[0]], b = Z.pointer[ids[1]];
+    const dist = Math.hypot(a.x - b.x, a.y - b.y);
+    const mx = (a.x + b.x) / 2, my = (a.y + b.y) / 2;
+    if (!Z.start) { Z.start = { dist, s: Z.s, mx, my, x: Z.x, y: Z.y }; return; }
+    const neuS = Math.min(Z.maxS, Math.max(Z.minS, Z.start.s * dist / Z.start.dist));
+    const ratio = neuS / Z.start.s;
+    const r = buehne.getBoundingClientRect();
+    const px = Z.start.mx - r.left, py = Z.start.my - r.top;
+    Z.s = neuS;
+    Z.x = px - (px - Z.start.x) * ratio + (mx - Z.start.mx);
+    Z.y = py - (py - Z.start.y) * ratio + (my - Z.start.my);
+    zZeichne();
+  }
+});
+const zEnde = e => { delete Z.pointer[e.pointerId]; Z.start = null; };
+buehne.addEventListener('pointerup', zEnde);
+buehne.addEventListener('pointercancel', zEnde);
+buehne.addEventListener('wheel', e => {
+  e.preventDefault();
+  const r = buehne.getBoundingClientRect();
+  const px = e.clientX - r.left, py = e.clientY - r.top;
+  const neuS = Math.min(Z.maxS, Math.max(Z.minS, Z.s * (e.deltaY < 0 ? 1.1 : 0.9)));
+  const ratio = neuS / Z.s;
+  Z.x = px - (px - Z.x) * ratio; Z.y = py - (py - Z.y) * ratio; Z.s = neuS;
+  zZeichne();
+}, { passive: false });
+
 // ===== Dialog =====
 function oeffne(a) {
   bearbeiteter = a || null;
@@ -333,23 +455,20 @@ $('abbrechen').onclick = () => $('dlg').close();
 $('suche').oninput = zeige;
 
 // ===== Foto =====
-$('ffoto').addEventListener('change', e => {
+$('ffoto').addEventListener('change', async e => {
   const datei = e.target.files[0];
   if (!datei) return;
-  const bild = new Image();
-  bild.onload = () => {
-    const c = document.createElement('canvas');
-    const s = Math.min(1, 900 / Math.max(bild.width, bild.height));
-    c.width = bild.width * s; c.height = bild.height * s;
-    c.getContext('2d').drawImage(bild, 0, 0, c.width, c.height);
-    c.toBlob(blob => {
+  const blob = await zeigeZuschnitt(datei, 1, 900);
+  e.target.value = '';
+  if (!blob) return;
+  {
+    {
       fotoBlob = blob;
       const v = $('vorschau');
       v.src = URL.createObjectURL(blob);
       v.style.display = 'block';
-    }, 'image/jpeg', 0.75);
-  };
-  bild.src = URL.createObjectURL(datei);
+    }
+  }
 });
 
 // ===== Speichern und Löschen =====
